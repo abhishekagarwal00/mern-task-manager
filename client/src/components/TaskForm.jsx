@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { dueISO } from '../utils/dates';
+import { errorMessage } from '../api';
 
-const toInputDate = (d) => (d ? new Date(d).toISOString().slice(0, 10) : '');
+const toInputDate = (d) => dueISO(d) || '';
 
 // Used for both "New task" and "Edit task" (when `task` is passed)
 export default function TaskForm({ task, onSave, onClose }) {
@@ -16,14 +18,22 @@ export default function TaskForm({ task, onSave, onClose }) {
 
   const set = (e) => setForm({ ...form, [e.target.name]: e.target.value });
 
+  // Esc closes the dialog
+  useEffect(() => {
+    const onKey = (e) => e.key === 'Escape' && onClose();
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
   const submit = async (e) => {
     e.preventDefault();
+    if (!form.title.trim()) return setError('Title is required');
     setBusy(true);
     setError('');
     try {
       await onSave({ ...form, dueDate: form.dueDate || null });
     } catch (err) {
-      setError(err.response?.data?.message || 'Could not save the task');
+      setError(errorMessage(err));
       setBusy(false);
     }
   };

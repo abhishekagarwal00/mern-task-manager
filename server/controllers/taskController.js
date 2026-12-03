@@ -1,27 +1,28 @@
 const Task = require('../models/Task');
+const { validateTaskInput, validateTaskQuery } = require('../utils/validate');
 
-// Only these fields can be set by the client (prevents mass-assignment of `user`, etc.)
-const pickFields = (body) => {
-  const allowed = ['title', 'description', 'status', 'priority', 'dueDate'];
-  return Object.fromEntries(allowed.filter((k) => k in body).map((k) => [k, body[k]]));
-};
+// validateTaskInput only ever returns whitelisted, type-checked fields, which also
+// prevents mass-assignment of `user`, `_id`, timestamps, etc.
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // GET /api/tasks?status=&priority=&search=&sort=&page=&limit=
 exports.getTasks = async (req, res, next) => {
   try {
-    const { status, priority, search, sort = '-createdAt' } = req.query;
+    const { error } = validateTaskQuery(req.query);
+    if (error) return res.status(400).json({ message: error });
+
+    const { status, priority, search } = req.query;
+    const sort = req.query.sort || '-createdAt';
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
 
     const filter = { user: req.user._id };
-    if (status) filter.status = String(status);
-    if (priority) filter.priority = String(priority);
-    if (search) filter.title = { $regex: escapeRegex(String(search)), $options: 'i' };
+    if (status) filter.status = status;
+    if (priority) filter.priority = priority;
+    if (search) filter.title = { $regex: escapeRegex(search), $options: 'i' };
 
-    const sortable = ['createdAt', '-createdAt', 'dueDate', '-dueDate'];
-    const sortBy = sortable.includes(sort) ? sort : '-createdAt';
+    const sortBy = sort; // already validated against a whitelist
 
     const [tasks, total] = await Promise.all([
       Task.find(filter).sort(sortBy).skip((page - 1) * limit).limit(limit),
@@ -52,7 +53,10 @@ exports.getStats = async (req, res, next) => {
 // POST /api/tasks
 exports.createTask = async (req, res, next) => {
   try {
-    const task = await Task.create({ ...pickFields(req.body), user: req.user._id });
+    const { error, value } = validateTaskInput(req.body);
+    if (error) return res.status(400).json({ message: error });
+
+    const task = await Task.create({ ...value, user: req.user._id });
     res.status(201).json(task);
   } catch (err) {
     next(err);
@@ -62,10 +66,13 @@ exports.createTask = async (req, res, next) => {
 // PUT /api/tasks/:id
 exports.updateTask = async (req, res, next) => {
   try {
+    const { error, value } = validateTaskInput(req.body, { partial: true });
+    if (error) return res.status(400).json({ message: error });
+
     // Filtering by BOTH _id and user => users can never touch someone else's task
     const task = await Task.findOneAndUpdate(
       { _id: req.params.id, user: req.user._id },
-      pickFields(req.body),
+      value,
       { new: true, runValidators: true }
     );
     if (!task) return res.status(404).json({ message: 'Task not found' });

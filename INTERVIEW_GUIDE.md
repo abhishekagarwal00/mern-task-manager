@@ -19,7 +19,7 @@ it with Docker and deployed it on Google Cloud Run, with the code managed on Git
 ### 2-minute version (add these points)
 - **Why I built it:** to learn the complete flow of a real app: auth, data ownership, CRUD, deployment.
 - **Architecture:** a layered backend (routes → controllers → models) and a React SPA that talks to it over JSON.
-- **Security:** hashed passwords (bcrypt), stateless JWT, every task query scoped to the logged-in user, rate limiting, helmet.
+- **Security:** hashed passwords (bcrypt), stateless JWT, every task query scoped to the logged-in user, rate limiting, helmet + CSP, strict input validation.
 - **UX details:** optimistic updates when moving a card, debounced search, loading/error/empty states.
 - **Deployment:** a multi-stage Dockerfile builds React, then Express serves both the API and the static build from one service.
 
@@ -60,8 +60,8 @@ read and change. It's a light version of MVC.
 
 ### 3.1 Registration and login
 1. React `Auth` page posts `{name, email, password}` to `POST /api/auth/register`.
-2. The `User` model's **pre-save hook** hashes the password with bcrypt (10 salt rounds).
-3. The server signs a **JWT** containing the user id (`jwt.sign({id}, JWT_SECRET, {expiresIn:'7d'})`) and returns it with the user.
+2. The `User` model's **pre-save hook** hashes the password with bcrypt (12 salt rounds; accounts created before the upgrade keep working with their original 10-round hashes).
+3. The server signs a **JWT** containing the user id (`jwt.sign({id}, JWT_SECRET, {expiresIn:'1d'})`) and returns it with the user.
 4. React stores the token in `localStorage` and the user in `AuthContext`.
 5. On **login**, the server loads the user with `.select('+password')` (the password field is hidden by default),
    compares with `bcrypt.compare`, and returns a fresh token. A wrong email or a wrong password returns the **same** message,
@@ -125,13 +125,14 @@ here (one user to many tasks) is simple.
 
 | Concern | What I did | Why |
 |---|---|---|
-| Password storage | bcrypt with salt (10 rounds) | A DB leak doesn't expose passwords. Bcrypt is deliberately slow, which resists brute force. |
-| Authentication | JWT, signed with a secret and expiring in 7 days | Stateless: no session store, so it scales horizontally. |
+| Password storage | bcrypt with salt (12 rounds) | A DB leak doesn't expose passwords. Bcrypt is deliberately slow, which resists brute force. |
+| Authentication | JWT, signed with a secret and expiring in 1 day by default (configurable via JWT_EXPIRES_IN) | Stateless: no session store, so it scales horizontally. |
 | Authorisation | Every task query filters by `{_id, user: req.user._id}` | Prevents **IDOR**: user A can't read or edit user B's task by guessing an id. |
 | Mass assignment | `pickFields()` whitelists allowed fields | A client can't send `user: someoneElse` in the body. |
 | NoSQL injection / regex DoS | `escapeRegex()` on the search term, and `String()` casts on query params | Stops `?status[$ne]=x` style operators and malicious regex. |
-| Brute force | `express-rate-limit` on `/api/auth` | Limits password-guessing attempts. |
-| Headers | `helmet` | Sets secure HTTP headers. |
+| Brute force | Strict `express-rate-limit` on login/register (20 per 15 min per IP) plus a general API limit | Limits password-guessing attempts. |
+| Headers | `helmet` with a Content-Security-Policy | Secure headers; CSP limits what injected script can do, which matters because the JWT is in localStorage. |
+| Input validation | Dependency-free validators in `server/utils/validate.js` | Type-checks every field, so object payloads like `{"$gt": ""}` are rejected with 400 before reaching the DB. |
 | Payload size | `express.json({limit:'10kb'})` | Blocks oversized-body abuse. |
 | Secrets | `.env`, git-ignored, and Secret Manager in production | Never commit secrets. |
 | Info leakage | Same error for wrong email or wrong password | Prevents user enumeration. |
@@ -231,14 +232,16 @@ fit this project:
 
 ## 12. Limitations and future improvements
 
+> Updated after the upgrade: tests, CI, validation, drag-and-drop and due-date indicators now exist (see README and docs/ARCHITECTURE.md).
+
 Mention these proactively. It shows maturity.
 
-- **Testing:** add Jest and Supertest for API tests, React Testing Library for UI.
-- **Validation:** add `express-validator` or Zod for request schemas.
+- **Testing:** the API has unit + integration tests (Node's built-in runner against a real MongoDB). Still missing: React component tests (React Testing Library) and a committed browser end-to-end suite (Playwright).
+- **Validation:** validators are hand-written and small; move to Zod if the schemas grow.
 - **Auth:** refresh tokens and httpOnly cookies, email verification, password reset.
-- **Features:** drag-and-drop (dnd-kit), labels, subtasks, due-date reminders (cron or Cloud Scheduler), team workspaces.
+- **Features:** card ordering inside a column (drag-and-drop currently moves cards between columns only; a `position` field would be needed), touch-screen dragging (use the Start/Back buttons today, or dnd-kit), labels, subtasks, due-date reminders (cron or Cloud Scheduler), team workspaces.
 - **Performance:** cursor-based pagination, React Query for caching, `React.memo` for large lists.
-- **DevOps:** CI/CD with GitHub Actions to Cloud Run, structured logging, monitoring with Cloud Logging.
+- **DevOps:** CI runs tests + build on every push; add automatic deploy (CD) to Cloud Run, structured logging, monitoring with Cloud Logging.
 - **Real-time:** Socket.IO or WebSockets so changes sync across devices.
 
 ---
@@ -363,14 +366,13 @@ Environment variables locally via `.env` (git-ignored), and Secret Manager in GC
 
 ### Behavioural / project
 **Q: What would you do differently?**
-Add automated tests and CI/CD first, use TypeScript, request validation with Zod, httpOnly-cookie refresh tokens, and drag-and-drop on the board.
+Add card ordering within columns, use TypeScript, move to httpOnly-cookie refresh tokens, and add React component and browser end-to-end tests to CI.
 
 **Q: What are you most proud of?**
 Pick one: the ownership-scoped queries that make cross-user access impossible, or the optimistic UI.
 
 **Q: How did you test it?**
-Postman for every endpoint (success and failure cases) and manual browser testing. Next step is Jest and Supertest.
-Be honest about what you did.
+Automated: a Node test-runner suite covering auth, ownership isolation, validation and security headers against a real MongoDB, unit tests for the due-date logic across time zones, and GitHub Actions CI. Manual/browser checks were done in Chrome for drag-and-drop and responsive layouts. Be honest about what is and isn't automated (see README, "Testing").
 
 ---
 
@@ -379,9 +381,9 @@ Be honest about what you did.
 - **"What if two users register with the same email at the same time?"**
   The unique index guarantees only one succeeds, and the other gets a duplicate-key error (code 11000), which I map to HTTP 409.
 - **"What if I send `?status[$ne]=done`?"**
-  Express's query parser can turn that into an object. I wrap it in `String()` so it's treated as a plain value and can't be used as an operator.
+  Express's query parser can turn that into an object. `validateTaskQuery` only accepts the exact enum strings for `status`/`priority`/`sort`, so anything else gets a 400 and never reaches Mongo. Search text is also type-checked and regex-escaped.
 - **"Where could this app be attacked?"**
-  XSS stealing the localStorage token, brute-forcing login (mitigated by rate limiting), NoSQL injection (mitigated by casting and whitelisting), and leaked env secrets.
+  XSS stealing the localStorage token, brute-forcing login (mitigated by a strict rate limit), NoSQL injection (mitigated by strict type validation and whitelisting), and leaked env secrets.
 - **"What happens if the JWT secret leaks?"**
   Anyone can forge tokens. Rotate the secret, which invalidates all tokens and forces re-login.
 - **"What if a user has 100,000 tasks?"**
