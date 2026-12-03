@@ -1,7 +1,7 @@
 import axios from 'axios';
 
 // One configured axios instance for the whole app
-const api = axios.create({ baseURL: '/api' });
+const api = axios.create({ baseURL: '/api', timeout: 15000 });
 
 // Attach the JWT to every outgoing request
 api.interceptors.request.use((config) => {
@@ -14,15 +14,21 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (res) => res,
   (err) => {
-    const isAuthCall = err.config?.url?.startsWith('/auth/login') || err.config?.url?.startsWith('/auth/register');
+    const url = err.config?.url || '';
+    const isAuthCall = url.startsWith('/auth/login') || url.startsWith('/auth/register');
     if (err.response?.status === 401 && !isAuthCall) {
       localStorage.removeItem('token');
-      window.location.href = '/login';
+      if (window.location.pathname !== '/login') window.location.assign('/login');
     }
     return Promise.reject(err);
   }
 );
 
-export const errorMessage = (err) => err.response?.data?.message || err.message || 'Something went wrong';
+export const errorMessage = (err) => {
+  if (err.response?.data?.message) return err.response.data.message;
+  if (err.response?.status === 429) return 'Too many requests. Please wait a moment and try again.';
+  if (err.code === 'ECONNABORTED' || err.message === 'Network Error') return 'Cannot reach the server. Check your connection and try again.';
+  return err.message || 'Something went wrong';
+};
 
 export default api;

@@ -3,4 +3,8 @@ client/dist
 .env
 **/.env
 .git
+.github
+docs
 *.md
+server/tests
+client/src/**/*.test.js

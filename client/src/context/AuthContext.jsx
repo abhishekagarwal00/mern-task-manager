@@ -14,7 +14,9 @@ export function AuthProvider({ children }) {
     api
       .get('/auth/me')
       .then((res) => setUser(res.data.user))
-      .catch(() => localStorage.removeItem('token'))
+      // A 401 is already handled by the api interceptor; on a network error keep the token so a
+      // temporary outage does not log the user out.
+      .catch(() => {})
       .finally(() => setLoading(false));
   }, []);
 

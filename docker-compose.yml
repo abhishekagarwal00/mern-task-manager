@@ -1,0 +1,27 @@
+# Runs the production image plus a local MongoDB:   JWT_SECRET=<32+ chars> docker compose up --build
+# App: http://localhost:8080
+services:
+  mongo:
+    image: mongo:7
+    volumes:
+      - taskflow-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      MONGO_URI: mongodb://mongo:27017/taskflow
+      # Required: a long random string (32+ characters). Never commit a real value.
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (32+ random characters) before running}
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+volumes:
+  taskflow-data:

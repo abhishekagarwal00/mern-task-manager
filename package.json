@@ -7,9 +7,9 @@
     "dev:server": "npm run dev --prefix server",
     "dev:client": "npm run dev --prefix client",
     "build": "npm run build --prefix client",
-    "start": "cross-env NODE_ENV=production node server/server.js"
-  },
-  "devDependencies": {
-    "cross-env": "^10.1.0"
+    "start": "NODE_ENV=production node server/server.js",
+    "test": "npm run test:server && npm run test:client",
+    "test:server": "npm test --prefix server",
+    "test:client": "npm test --prefix client"
   }
 }
